@@ -40,6 +40,20 @@ def setup_cpu_threads():
 setup_cpu_threads()
 
 V3_CONFIGS = {
+    "1.5b-bfork": {
+        "model_name": "Qwen/Qwen2.5-1.5B-Instruct",
+        "checkpoint": "runs/bfg_v52c_1.5b_bfork/last.pt",
+        "label": "Qwen2.5-1.5B-Instruct (v5.2c B-Fork)",
+        "badge": "v5.2c B-Fork · 1.5B",
+        "params": "1.54B Base + B-Fork Drafter",
+    },
+    "3b-bfork": {
+        "model_name": "Qwen/Qwen2.5-3B-Instruct",
+        "checkpoint": "runs/bfg_v52c_3b_bfork/last.pt",
+        "label": "Qwen2.5-3B-Instruct (v5.2c B-Fork)",
+        "badge": "v5.2c B-Fork · 3B",
+        "params": "3.09B Base + B-Fork Drafter",
+    },
     "1.5b-instruct": {
         "model_name": "Qwen/Qwen2.5-1.5B-Instruct",
         "checkpoint": "runs/bfg_v3_1.5b_15k/last.pt" if Path("runs/bfg_v3_1.5b_15k/last.pt").exists() else "runs/bfg_v3_1.5b_6k/last.pt",
@@ -62,6 +76,17 @@ V3_CONFIGS = {
         "params": "0.49B Base + 6.61M Drafter",
     },
 }
+
+
+def _format_arch_badge(arch_meta: dict, q_a: int) -> str:
+    mode = arch_meta.get("pass2_mode", "soft")
+    k_layers = arch_meta.get("k_layers", 4)
+    p2_layers = arch_meta.get("pass2_layers", 1)
+    if mode == "bfork":
+        fork_k = arch_meta.get("fork_k", 2)
+        w = arch_meta.get("pass2_w") or arch_meta.get("num_draft_steps") or 5
+        return f"v5.2c B-Fork {k_layers}L+{p2_layers}Lx{fork_k} w{w} · Q_A={q_a}"
+    return f"v4 {k_layers}L+{p2_layers}L ({mode}) · Q_A={q_a}"
 
 
 class V3ModelManager:
@@ -156,18 +181,34 @@ class V3ModelManager:
                 draft_vocab_ids = loaded["draft_vocab_ids"] if isinstance(loaded, dict) else loaded
                 print(f"[V3ModelManager] Loaded {len(draft_vocab_ids)} draft vocab IDs.")
 
+            pass2_mode = arch_kwargs.get("pass2_mode", getattr(drafter, "pass2_mode", "soft"))
+            arch_meta = {
+                "pass2_mode": pass2_mode,
+                "fork_k": arch_kwargs.get("fork_k", getattr(drafter, "fork_k", 3)),
+                "pass2_w": arch_kwargs.get("pass2_w", getattr(drafter, "pass2_w", None)),
+                "num_draft_steps": arch_kwargs.get("num_draft_steps", getattr(drafter, "num_draft_steps", 1)),
+                "k_layers": arch_kwargs.get("k_layers", 4),
+                "pass2_layers": arch_kwargs.get("pass2_layers", 1),
+                "trainable_ratio_pct": arch_kwargs.get("trainable_ratio_pct"),
+            }
+            is_bfork_cuda = (pass2_mode == "bfork" and self.device.type == "cuda")
+            v_tokens = (arch_meta["pass2_w"] or 5) if is_bfork_cuda else (7 if self.device.type == "cuda" else 3)
+            q_a = 16 if is_bfork_cuda else None
+
             engine = StaticDraftEngine(
                 base_model=base_model,
                 drafter=drafter,
                 max_len=2048,
                 batch_size=1,
-                v_tokens=7 if self.device.type == "cuda" else 3,
+                v_tokens=v_tokens,
+                q_a=q_a,
                 device=self.device,
                 dtype=self.dtype,
                 use_cuda_graph=(self.device.type == "cuda"),
                 draft_vocab_ids=draft_vocab_ids,
             )
 
+            arch_badge = _format_arch_badge(arch_meta, engine.q_a)
             bundle = {
                 "key": key,
                 "base_model": base_model,
@@ -179,6 +220,10 @@ class V3ModelManager:
                 "dtype": self.dtype,
                 "draft_vocab_ids": draft_vocab_ids,
                 "config": cfg,
+                "arch_meta": arch_meta,
+                "arch_badge": arch_badge,
+                "is_bfork_cuda": is_bfork_cuda,
+                "last_stats": None,
             }
             self._models[cache_key] = bundle
             return bundle
@@ -212,6 +257,8 @@ def generate_v3_stream(
     eff_v = v_tokens if v_tokens is not None else bundle["engine"].v_tokens
     need = P + max_new_tokens + 64
     capacity = 2048 if need <= 2048 else ((need + 1023) // 1024) * 1024
+    is_bfork_cuda = bundle.get("is_bfork_cuda", False)
+    q_a_cfg = 16 if is_bfork_cuda else None
     cache = bundle.setdefault("engine_cache", {})
     engine = cache.get((eff_v, capacity))
     if engine is None:
@@ -221,6 +268,7 @@ def generate_v3_stream(
             max_len=capacity,
             batch_size=1,
             v_tokens=eff_v,
+            q_a=q_a_cfg,
             device=device,
             dtype=bundle.get("dtype"),
             use_cuda_graph=(device.type == "cuda"),
@@ -289,6 +337,8 @@ def generate_v3_stream(
             engine=engine,
             hedge_margin=hedge_margin,
             step_callback=on_step if step_callback is not None else None,
+            tree_mode="tree" if is_bfork_cuda else "auto",
+            q_a=q_a_cfg,
         )
 
     elapsed = time.perf_counter() - start_time
@@ -307,6 +357,15 @@ def generate_v3_stream(
     tps = len(gen_tokens) / max(1e-5, elapsed)
     alpha = stats.get("alpha", 1.0)
     steps = stats.get("steps", len(gen_tokens))
+    ttft_ms = stats.get("ttft_ms", 0.0)
+    tpot_ms = (elapsed * 1000.0 - ttft_ms) / max(1, len(gen_tokens) - 1) if len(gen_tokens) > 1 else 0.0
+    arch_badge = bundle.get("arch_badge", "")
+    bundle["last_stats"] = {
+        "tps": round(tps, 2),
+        "alpha": round(alpha, 3),
+        "ttft_ms": round(ttft_ms, 2),
+        "tpot_ms": round(tpot_ms, 2),
+    }
 
     return {
         "text": full_text,
@@ -315,6 +374,9 @@ def generate_v3_stream(
         "tps": tps,
         "alpha": alpha,
         "steps": steps,
+        "ttft_ms": ttft_ms,
+        "tpot_ms": tpot_ms,
+        "arch_badge": arch_badge,
         "badge": f"{tps:.1f} TPS | α={alpha:.2f} tok/step",
         "stats": stats,
     }
@@ -1989,9 +2051,20 @@ class VisualizerHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
+            active_info = None
+            with self.model_mgr.infer_lock:
+                if self.model_mgr._models:
+                    active_bundle = next(iter(self.model_mgr._models.values()))
+                    active_info = {
+                        "key": active_bundle.get("key"),
+                        "arch_badge": active_bundle.get("arch_badge"),
+                        "arch_meta": active_bundle.get("arch_meta"),
+                        "last_stats": active_bundle.get("last_stats"),
+                    }
             data = {
                 "models": V3_CONFIGS,
                 "default": "1.5b-instruct",
+                "active": active_info,
             }
             self.wfile.write(json.dumps(data).encode("utf-8"))
         else:
@@ -2253,7 +2326,8 @@ def run_cli_interactive(model_mgr: V3ModelManager, default_model: str = "1.5b-in
                 print(f"  Step {st['step']}: {st['accepted']}/{st.get('q_a', 8) - 1} drafts accepted -> {' '.join(st['tokens'])}")
             print()
 
-        print(f"BFG-Diff v4 ({res['tps']:.1f} TPS, {res['elapsed']:.2f}s | α={res['alpha']:.2f} tok/step):")
+        arch_badge = res.get("arch_badge") or bundle.get("arch_badge", "BFG-Diff")
+        print(f"[{arch_badge}] ({res['tps']:.1f} TPS, {res['elapsed']:.2f}s | α={res['alpha']:.2f} tok/step | TTFT={res.get('ttft_ms', 0.0):.1f}ms | TPOT={res.get('tpot_ms', 0.0):.1f}ms):")
         print(res["text"])
 
         if compare:
@@ -2265,7 +2339,7 @@ def run_cli_interactive(model_mgr: V3ModelManager, default_model: str = "1.5b-in
 
 def main():
     parser = argparse.ArgumentParser(description="BFG-Diff Interactive Chat & Visualizer")
-    parser.add_argument("--model", default="1.5b-instruct", choices=["1.5b-instruct", "1.5b", "0.5b"], help="Model size: 1.5b-instruct, 1.5b, or 0.5b")
+    parser.add_argument("--model", default="1.5b-instruct", choices=list(V3_CONFIGS.keys()), help="Model key from V3_CONFIGS")
     parser.add_argument("--checkpoint", default=None, help="Optional checkpoint path override")
     parser.add_argument("--mode", choices=["chat", "completion"], default="completion")
     parser.add_argument("--canvas_len", type=int, default=32)
@@ -2319,7 +2393,8 @@ def main():
             for st in res["trace"]:
                 print(f"  Step {st['step']}: {st['accepted']}/{st.get('q_a', 8) - 1} drafts accepted -> {' '.join(st['tokens'])}")
             print()
-        print(f"BFG-Diff v4 ({res['tps']:.1f} TPS, {res['elapsed']:.2f}s | α={res['alpha']:.2f} tok/step):")
+        arch_badge = res.get("arch_badge") or bundle.get("arch_badge", "BFG-Diff")
+        print(f"[{arch_badge}] ({res['tps']:.1f} TPS, {res['elapsed']:.2f}s | α={res['alpha']:.2f} tok/step | TTFT={res.get('ttft_ms', 0.0):.1f}ms | TPOT={res.get('tpot_ms', 0.0):.1f}ms):")
         print(res["text"])
         if args.compare:
             c_res = generate_causal(bundle["base_model"], bundle["tok"], args.prompt, max_new_tokens=args.canvas_len, temperature=args.temp)

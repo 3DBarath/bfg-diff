@@ -1188,3 +1188,28 @@ Benchmarked `runs/bfg-lora-mlp/last.pt` (recon + gen, suppression on) ->
   - Documented the 4 key engineering takeaways: `v5.2c` `Q_A=16` acceptance record (`2.42` alpha, Leaf-Hedge `44.3%`), `K=2` vs `K=1` controlled ablation (`+6.4 pp` on `A_+2`, `+2.2 TPS`), inference provider telemetry (`+0.8 to +1.8 ms` TTFT overhead, `-36%` TPOT, `3.78–4.15 GB` VRAM, `<= 0.0312` greedy mismatch margins), and the EGGROLL discrete-alpha ES negative result.
 - **Verification**:
   - `python3 -m py_compile *.py tools/*.py` and `git diff --check`.
+
+
+## 67. Zero-GPU Preparation Sprint: Gate A B=4 Parity, Tooling Hardening, Kaggle 3B/1.5B Runbooks & Paper Draft (2026-11-29)
+- **Workstream 1 (`tools/eval_external.py`, `tools/hf_sync.py`, `tests/test_tooling.py`)**:
+  - Hardened `tools/eval_external.py` (optional `--checkpoint`, `prepare_v3` signature alignment, `draft_vocab` ascending-order warning, graceful `mt_bench_prompts` fallback, CPU `GraphedCausalRunner` handling).
+  - Added `download_artifact()` and `--action upload|download` to `tools/hf_sync.py`.
+  - Created `tests/test_tooling.py` (10/10 unit tests pass).
+- **Workstream 2 (`sampler.py`, `test_gates.py`)**:
+  - Diagnosed and fixed `B=4` ragged batched parity in Unit Gate A: added optional `attention_mask` support to `generate_speculative_v3()` and `StaticDraftEngine.prefill()` (and passed `inputs["attention_mask"]` in `test_gates.py` for `B=4`) so left-pad tokens are masked out and RoPE `position_ids` start at 0 on the first non-pad token, while keeping `B=1` CUDA graph paths untouched.
+  - All 4 Unit Gates (A, B, C, D) pass on CPU (`B=1` 10/10, `B=4 Parity Match: True`).
+- **Workstream 3 (`tools/build_draft_vocab.py`, `scripts/kaggle_3b_pipeline.sh`, `scripts/kaggle_1.5b_recover.sh`)**:
+  - Audited `generate_onpolicy.py` (supports `Qwen/Qwen2.5-3B`, saves `pad_token_id` and `seq_lens`, `batch_size=16` safe for 15 GB T4) and fixed `tools/build_draft_vocab.py` to sort `final_vocab` in descending frequency order after control tokens (previously sorted ascending by token ID).
+  - Created and validated (`bash -n`) `scripts/kaggle_3b_pipeline.sh` and `scripts/kaggle_1.5b_recover.sh`.
+- **Workstream 4 (`chat.py`)**:
+  - Added `1.5b-bfork` and `3b-bfork` to `V3_CONFIGS`, auto-configured `q_a=16` and `tree_mode="tree"` for B-Fork on CUDA, and surfaced `arch_badge` and `ttft_ms`/`tpot_ms` in CLI and `/api/models`.
+- **Workstream 5 (`tools/make_figures.py`, `paper/main.tex`, `paper/references.bib`)**:
+  - Created `tools/make_figures.py` (Agg backend, vector PDF + 300-DPI PNG), `paper/main.tex` (Tables 1-4 from `docs/findings.md` + Table 5 `\tbd` placeholder), and `paper/references.bib`.
+- **Verification**:
+  - `python3 -m py_compile *.py tools/*.py tests/*.py`: PASS.
+  - `test_units.py`: all 9 unit tests PASS.
+  - `test_gates.py` (`k_layers=4, num_draft_steps=2, pass2_layers=1, pass2_mode=bfork, fork_k=2, pass2_w=5`): Gates A, B, C, D PASS.
+  - `train.py --smoke_test --freeze_pass1 --pass2_mode bfork --fork_k 2 --pass2_w 5`: `11.6455 -> 10.0050 PASS`.
+  - `benchmark.py --smoke_test`: PASS.
+  - `tools/eval_external.py` CPU smoke test: PASS (`/tmp/eval_ext_smoke.json`).
+  - `tests/test_tooling.py`: 10/10 PASS.

@@ -1,0 +1,151 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\newcommand{\tbd}[1]{\textcolor{red}{[TBD: #1]}}
+
+\title{BFG-Diff: Weight-Tied Block-Diffusion Speculative Decoding with Multi-Branch Tree Verification}
+\author{BFG-Diff Research Team}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Autoregressive large language model (LLM) decoding is memory-bandwidth bound at batch size $B=1$. We present \textbf{BFG-Diff} (v5.2c), a weight-tied block-diffusion speculative drafter that turns a frozen causal LLM into its own multi-token drafter using $<1\%$ parameter-efficient fine-tuning (PEFT). Starting from a 4-layer weight-tied top-layer drafter with a pruned 32k/16k vocabulary, BFG-Diff v5.2c introduces an asymmetric $4\text{L}+1\text{L}$ two-step \textit{Slim B-Fork} architecture ($K=2$, $w=5$) that taps pre-final-layer hidden states ($h_{\text{tap}}$), eliminates dead third-stage \texttt{lm\_head} projections, and applies zero-overhead root-leaf hedging inside a static CUDA-graphed tree verifier ($Q_A=16$ or $24$). On \texttt{Qwen2.5-1.5B} on an NVIDIA T4 GPU, BFG-Diff v5.2c achieves a mean acceptance of $\alpha=2.42$ tokens/step ($A_{+1}=73.3\%$, $A_{+2}=43.6\%$, $A_{+3}=21.4\%$, $A_{+4}=8.2\%$) and $76.3\text{ TPS}$ ($1.55\times$ over a CUDA-graphed $Q=1$ causal baseline at $49.1\text{ TPS}$, and $2.87\times$ over HuggingFace \texttt{generate}), while reducing time-per-output-token (TPOT) by $36\%$ ($20.36 \to 13.10\text{ ms/tok}$) with $+1.4\text{ ms}$ TTFT overhead.
+\end{abstract}
+
+\section{Introduction}
+Speculative decoding accelerates autoregressive generation by drafting multiple candidate tokens and verifying them in a single parallel forward pass of the target model~\cite{leviathan2023fast,chen2023accelerating}. Existing approaches either require a separate smaller draft model, train multiple independent prediction heads~\cite{cai2024medusa}, or attach an autoregressive feature-level drafter~\cite{li2024eagle}.
+
+In this work, we investigate whether a frozen causal LLM (\texttt{Qwen2.5-1.5B}~\cite{qwen2024qwen25}) can serve as its own block-diffusion drafter~\cite{arriola2025block} by reusing its top layers with lightweight LoRA adapters and a spare embedding slot (\texttt{<|extra\_0|>}, id 151665 of 151936) as \texttt{[MASK]}. We trace the empirical progression from 1-step drafting (v4.1/v4.2) through soft-embedding 2-step refinement (v5.1) to discrete multi-branch \textit{B-Fork} drafting (v5.2/v5.2c), and report both positive results and a negative result on discrete-alpha evolution strategies (EGGROLL).
+
+\section{Method: BFG-Diff v5.2c}
+\subsection{Weight-Tied 4L+1L Drafter and $h_{\text{tap}}$ Bridge}
+BFG-Diff reuses the top 4 transformer layers of the frozen base model as Pass 1 ($4\text{L}$) to predict an initial $W$-token block in parallel. To capture multi-token dependencies without blurring token identities via soft embeddings (as in v5.1), v5.2c taps the hidden representation $h_{\text{tap}}$ immediately before the final layer (Layer 27) and runs a 1-layer Pass-2 refinement ($1\text{L}$) with dedicated Pass-2 LoRA deltas and a $256$-dim residual bottleneck.
+
+\subsection{Slim B-Fork ($K=2, w=5$) and Zero-Retraining Inference Fixes}
+In v5.2 ($K=3, W=7$), multi-branch conditioning raised $\alpha$ to $2.45$ ($Q_A=24$) but increased $T_{\text{draft}}$ to $4.88\text{ ms}$. BFG-Diff v5.2c prunes to \textit{Slim B-Fork} ($K=2$ root branches, Pass-2 width $w=5$) and adds two zero-retraining inference optimizations:
+\begin{enumerate}
+    \item \textbf{Dead 3rd \texttt{lm\_head} Gating:} When $Q_A > W+1$ (tree verification), \texttt{build\_forked\_tree} reads only root and branch logits; gating the unused third projection behind $Q_A \le W+1$ saves $\sim 0.4\text{ ms}$ per step.
+    \item \textbf{Root-Leaf Hedging (\texttt{root\_hedge\_k=4}):} Additional top root candidates are seeded as depth-1 leaves without expanding children, rescuing high-entropy positions with zero extra drafter passes.
+\end{enumerate}
+
+\section{Experiments}
+All 1.5B experiments are evaluated on NVIDIA T4 GPUs (\texttt{sm\_75}) using \texttt{Qwen/Qwen2.5-1.5B}, 50 unseen prompts, $C=128$, $B=1$, $T=0.0$.
+
+\begin{table}[t]
+\centering
+\caption{Tier-1 Speculative Decoding Ablation on T4 (\texttt{Qwen2.5-1.5B}, $C=128$). Raw HF: $27.1\text{ TPS}$; Graphed $Q=1$: $52.5\text{ TPS}$.}
+\label{tab:tier1}
+\begin{tabular}{lcccccc}
+\toprule
+Configuration & TPS & vs $Q=1$ & $\alpha$ & $A_{+1}/A_{+2}/A_{+3}/A_{+4}$ (\%) & $T_{\text{verify}}/T_{\text{draft}}$ (ms) \\
+\midrule
+Run A: v4 ($Q_A=8$, 152k) & 69.0 & 1.31$\times$ & 1.79 & 57.5 / 18.9 / 5.7 / 1.5 & 19.82 / 4.82 \\
+Run B: + 32k Pruned Vocab & 72.8 & 1.39$\times$ & 1.77 & 56.0 / 18.5 / 5.6 / 1.3 & -- / 3.31 \\
+Run C: + Static Tree ($Q_A=16$) & 75.4 & 1.44$\times$ & 2.09 & 65.3 / 34.8 / 12.9 / 3.5 & 22.19 / 3.39 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{v4.1 vs.\ v5.1 Path B ($Q_A=16$, 32k) and v4.2 vs.\ v5.2 B-Fork ($Q_A=24$, 32k) on T4.}
+\label{tab:v51_v52}
+\begin{tabular}{lcccccc}
+\toprule
+Variant & TPS & vs $Q=1$ & $\alpha$ & $A_{+1}/A_{+2}/A_{+3}/A_{+4}$ (\%) & $T_{\text{verify}}/T_{\text{draft}}$ (ms) \\
+\midrule
+v4.1 Control ($Q_A=16$) & 65.2 & 1.32$\times$ & 1.92 & 59.9 / 27.1 / 6.7 / 0.5 & 25.12 / 3.70 \\
+v5.1 Path B ($Q_A=16$) & 63.6 & 1.29$\times$ & 1.96 & 60.6 / 28.4 / 9.0 / 1.5 & 24.69 / 4.86 \\
+\midrule
+v4.2 Control ($Q_A=24$) & 70.4 & 1.43$\times$ & 2.35 & 66.2 / 36.5 / 14.2 / 4.1 & 28.90 / 3.42 \\
+v5.2 B-Fork ($Q_A=24$) & 69.2 & 1.40$\times$ & 2.45 & 67.5 / 39.8 / 17.8 / 6.4 & 28.75 / 4.88 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Controlled T4 Results for v5.2c, D-Loop ($K=1$), and EGGROLL ($Q_A=16$, Graphed $Q=1$ baseline $49.1$--$49.2\text{ TPS}$).}
+\label{tab:v52c}
+\begin{tabular}{lccccc}
+\toprule
+Variant (Vocab) & TPS (vs $Q=1$) & $\alpha$ & $A_{+1}/A_{+2}/A_{+3}/A_{+4}$ (\%) & $T_{\text{verify}}/T_{\text{draft}}$ (ms) & Exact Match \\
+\midrule
+v4.2 Tail Control (32k) & 77.4 (1.58$\times$) & 2.32 & 69.7 / 40.5 / 18.6 / 6.9 & 24.55 / 3.56 & 76.0\% \\
+v4.2 Tail Control (16k) & 76.5 (1.56$\times$) & 2.27 & 67.4 / 39.5 / 17.1 / 5.9 & 24.60 / 3.28 & 82.0\% \\
+v5.2c Slim B-Fork $K=2,w5$ (32k) & 76.3 (1.55$\times$) & 2.42 & 73.3 / 43.6 / 21.4 / 8.2 & 24.44 / 4.95 & 82.0\% \\
+v5.2c Slim B-Fork $K=2,w5$ (16k) & 75.4 (1.53$\times$) & 2.35 & 70.0 / 41.4 / 19.3 / 6.8 & 24.77 / 4.54 & 80.0\% \\
+D-Loop Ablation $K=1,w5$ (16k) & 73.2 (1.49$\times$) & 2.27 & 70.0 / 35.0 / 17.9 / 7.6 & 24.49 / 4.41 & 78.0\% \\
+v5.2c + EGGROLL 150 gens (16k) & 56.2 (1.14$\times$) & 1.71 & 71.3 / 0.0 / 0.0 / 0.0 & 24.47 / 4.52 & 86.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Provider Telemetry on NVIDIA T4 (\texttt{Qwen2.5-1.5B}, $Q_A=16$).}
+\label{tab:telemetry}
+\begin{tabular}{lcccc}
+\toprule
+Variant & Mean TTFT (ms) & Mean TPOT (ms/tok) & P50 / P99 Step (ms) & Peak VRAM (MB) \\
+\midrule
+Graphed $Q=1$ & 38.82--40.67 & 20.36 & -- & -- \\
+v4.2 Tail Control (32k) & 41.66 & 12.92 & 28.8 / 32.1 & 3987.0 \\
+v5.2c Slim B-Fork (32k) & 40.25 & 13.10 & 30.5 / 33.7 & 4144.8 \\
+D-Loop $K=1$ (16k) & 41.75 & 13.65 & 29.9 / 32.6 & 3911.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{3B Model Scaling and External Benchmark Suites (Placeholder).}
+\label{tab:scaling_ext}
+\begin{tabular}{lcccc}
+\toprule
+Model / Suite & TPS (vs $Q=1$) & $\alpha$ & $T_{\text{draft}}$ (ms) & Exact Match \\
+\midrule
+\texttt{Qwen2.5-3B} (v5.2c) & \tbd{3B TPS} & \tbd{3B alpha} & \tbd{3B T\_draft} & \tbd{3B match} \\
+HumanEval / MBPP & \tbd{Code TPS} & \tbd{Code alpha} & \tbd{Code T\_draft} & \tbd{Code match} \\
+GSM8K / Math & \tbd{Math TPS} & \tbd{Math alpha} & \tbd{Math T\_draft} & \tbd{Math match} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/fig1_pareto_tps_alpha.pdf}
+\caption{Progression from v4.1 to v5.2c and D-Loop ($K=1$) on T4 1.5B.}
+\label{fig:pareto}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\linewidth]{figures/fig2_acceptance_decay.pdf}
+\caption{Offset-by-offset acceptance curves ($A_{+1}..A_{+4}$) on $Q_A=16$.}
+\label{fig:decay}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/fig3_provider_telemetry.pdf}
+\caption{Provider telemetry: Mean TTFT, Mean TPOT, and P50/P99 step latency.}
+\label{fig:telemetry}
+\end{figure}
+
+\section{Related Work}
+Speculative decoding~\cite{leviathan2023fast,chen2023accelerating} and tree-based verification~\cite{miao2024specinfer} have become standard for low-latency LLM serving. Multi-head drafting~\cite{cai2024medusa} and feature-level autoregressive drafting~\cite{li2024eagle} achieve strong speedups but require specialized architectures. Block diffusion~\cite{arriola2025block} interpolates between autoregressive and diffusion models; BFG-Diff adapts this paradigm into a weight-tied, zero-architecture-change speculative drafter.
+
+\section{Conclusion}
+BFG-Diff v5.2c demonstrates that weight-tied block-diffusion drafting with Slim B-Fork ($K=2, w=5$) and static CUDA-graphed tree verification achieves $\alpha=2.42$ and $76.3\text{ TPS}$ on \texttt{Qwen2.5-1.5B} on a T4 GPU, cutting TPOT by $36\%$ with negligible TTFT overhead.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}
