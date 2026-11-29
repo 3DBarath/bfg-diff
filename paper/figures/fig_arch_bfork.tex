@@ -1,0 +1,40 @@
+\begin{tikzpicture}[
+    node distance=0.35cm and 0.45cm,
+    box/.style={draw=black!75, rounded corners=2pt, align=center, font=\scriptsize, inner sep=4pt, minimum height=0.75cm},
+    frozen/.style={box, fill=blue!7},
+    train/.style={box, fill=orange!12, draw=orange!60!black},
+    graphbox/.style={draw=teal!60!black, dashed, rounded corners=4pt, inner sep=6pt, fill=teal!3},
+    arrow/.style={->, >=stealth, thick, draw=black!75}
+]
+
+% Stage 1: Frozen Base Verify
+\node[frozen] (base) {Frozen Base Model\\(28L / 36L, $Q_A=16$ Tree)};
+\node[frozen, right=of base] (taps) {4 Evenly Tapped\\Hidden Layers};
+\node[train, right=of taps] (fusion) {\texttt{BottleneckFusion}\\($4D \to 512 \to D$)};
+\node[frozen, right=of fusion] (wal) {WAL Scatter into\\\texttt{draft\_cache} $[W : W+S_b]$};
+
+\draw[arrow] (base) -- (taps);
+\draw[arrow] (taps) -- (fusion);
+\draw[arrow] (fusion) -- (wal);
+
+% Stage 2: Static CUDA Graph
+\node[train, below=0.85cm of base] (bridge) {\texttt{ManifoldAlignmentBridge}\\+ $[0:W]$ Scratch Tail};
+\node[train, right=of bridge] (pass1) {Pass 1: 4 Tied Top Layers\\(Fused Ghost Weights)};
+\node[frozen, right=of pass1] (htap) {L26 Tap $h_{\text{tap}}$\\+ Slot-0 Top-$K$};
+\node[train, right=of htap] (pass2) {Batched $K=2$ B-Fork Pass 2\\($w_{\text{p2}}=5$, \texttt{SoftRefine} + 1L)};
+\node[frozen, below=0.55cm of pass2] (tree) {\texttt{build\_forked\_tree}\\(2 Branches + 2 Hedges)};
+\node[frozen, left=of tree] (verify) {Exact Greedy Verify\\+ Ascending KV Compact};
+
+\draw[arrow] (wal.south) -- ++(0,-0.25) -| (bridge.north);
+\draw[arrow] (bridge) -- (pass1);
+\draw[arrow] (pass1) -- (htap);
+\draw[arrow] (htap) -- (pass2);
+\draw[arrow] (pass2) -- (tree);
+\draw[arrow] (tree) -- (verify);
+\draw[arrow] (verify.west) -| (base.south);
+
+\begin{scope}[on background layer]
+  \node[graphbox, fit=(bridge)(pass1)(htap)(pass2), label={[font=\scriptsize\bfseries, text=teal!60!black]above:Single Captured Static CUDA Graph}] {};
+\end{scope}
+
+\end{tikzpicture}

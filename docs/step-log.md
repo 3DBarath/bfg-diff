@@ -1213,3 +1213,9 @@ Benchmarked `runs/bfg-lora-mlp/last.pt` (recon + gen, suppression on) ->
   - `benchmark.py --smoke_test`: PASS.
   - `tools/eval_external.py` CPU smoke test: PASS (`/tmp/eval_ext_smoke.json`).
   - `tests/test_tooling.py`: 10/10 PASS.
+
+## 68. arXiv & Double-Blind Manuscript Upgrade + PDF Compilation (2026-11-29)
+- Added pure-TikZ architecture diagram `paper/figures/fig_arch_bfork.tex` and rendered `fig1`–`fig3` PDFs/PNGs via `tools/make_figures.py`.
+- Upgraded `paper/main.tex` (8 pages) with `\ifanonymous` (`\anonymousfalse`: Barath B, Benjamin Bruce M, Dhinesh Kumar J, Sathish D), `\ifwithscaling` (`\withscalingfalse` for v1), Algorithm 1, Tables 1–4 (`\resizebox` fitted), and Appendix A–D.
+- Added `paper/check_submission.py` (0 errors, abstract 1839 chars), `scripts/package_arxiv.sh`, `paper/submission_metadata.md`, and `paper/CITATION_AUDIT.md`.
+- Compiled `paper/main.pdf` (8 pages, 395,382 bytes) with `pdflatex` + `bibtex`.
