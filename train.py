@@ -438,6 +438,8 @@ def parse_args():
     p.add_argument("--smoke_test", action="store_true")
     p.add_argument("--log_every", type=int, default=10)
     p.add_argument("--save_every", type=int, default=500)
+    p.add_argument("--hf_repo", type=str, default=None, help="optional HF Hub repo ID for auto-uploading last.pt")
+    p.add_argument("--hf_prefix", type=str, default=None, help="optional HF Hub path prefix (defaults to Path(out).name)")
     p.add_argument("--k_layers", type=int, default=4, help="number of draft layers (default 4)")
     p.add_argument("--drafter_r", type=int, default=32, help="drafter LoRA rank (default 32)")
     p.add_argument("--drafter_alpha", type=float, default=64.0, help="drafter LoRA alpha (default 64.0)")
@@ -673,7 +675,12 @@ def main():
             save_path = Path(args.out) / f"ckpt-{step}.pt"
             torch.save(save_payload, save_path)
             # Link/copy last.pt
-            torch.save(save_payload, Path(args.out) / "last.pt")
+            last_path = Path(args.out) / "last.pt"
+            torch.save(save_payload, last_path)
+            if args.hf_repo:
+                from tools.hf_sync import upload_artifact
+                prefix = args.hf_prefix or Path(args.out).name
+                upload_artifact(str(last_path), args.hf_repo, f"{prefix}/last.pt")
 
     if args.smoke_test:
         with torch.no_grad():
