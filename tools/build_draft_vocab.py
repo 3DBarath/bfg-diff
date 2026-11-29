@@ -96,21 +96,28 @@ def build_draft_vocab(
         ranked_indices = torch.argsort(token_counts, descending=True)
         selected_from_data = ranked_indices[:needed_ranked].tolist()
 
-        selected_ids: Set[int] = set(control_ids)
+        # Preserve descending frequency order so slicing [:max_draft_vocab] keeps the most frequent tokens.
+        # Control tokens are placed first so they are never sliced off.
+        ordered_ids = sorted(list(control_ids))
+        selected_ids: Set[int] = set(ordered_ids)
         for tid in selected_from_data:
-            if token_counts[tid] >= 0:  # Valid token present in data
+            if token_counts[tid] >= 0 and tid not in selected_ids:  # Valid token present in data
                 selected_ids.add(tid)
+                ordered_ids.append(tid)
 
         # Backfill if unique count < target_v_d (e.g. synthetic or small datasets)
-        if len(selected_ids) < target_v_d:
+        if len(ordered_ids) < target_v_d:
             for tid in range(vocab_size):
                 if tid not in selected_ids:
                     selected_ids.add(tid)
-                if len(selected_ids) >= target_v_d:
+                    ordered_ids.append(tid)
+                if len(ordered_ids) >= target_v_d:
                     break
 
-    # Final sorted 1D tensor
-    final_vocab = torch.tensor(sorted(list(selected_ids)), dtype=torch.int64)
+    # Final 1D tensor in descending frequency order (control tokens first)
+    if not data_file.exists():
+        ordered_ids = sorted(list(selected_ids))
+    final_vocab = torch.tensor(ordered_ids, dtype=torch.int64)
     assert len(final_vocab) == target_v_d, f"Expected {target_v_d} IDs, got {len(final_vocab)}"
 
     out_file = Path(output_path)

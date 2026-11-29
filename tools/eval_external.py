@@ -24,35 +24,43 @@ from sampler import StaticDraftEngine, generate_speculative_v3
 
 def load_suite_prompts(suite: str, num_prompts: int) -> List[str]:
     """Load deterministic slice of prompts from Hugging Face datasets."""
-    from datasets import load_dataset
-
     s = suite.strip().lower()
-    prompts: List[str] = []
-
-    if s == "humaneval":
-        ds = load_dataset("openai/openai_humaneval", split="test")
-        for row in ds.select(range(min(num_prompts, len(ds)))):
-            prompts.append(row["prompt"])
-    elif s == "gsm8k":
-        ds = load_dataset("openai/gsm8k", "main", split="test")
-        for row in ds.select(range(min(num_prompts, len(ds)))):
-            prompts.append(f"Question: {row['question']}\nAnswer:")
-    elif s == "mtbench":
-        try:
-            ds = load_dataset("HuggingFaceH4/mt_bench_prompts", split="train")
-            for row in ds.select(range(min(num_prompts, len(ds)))):
-                turns = row.get("turns") or row.get("prompt")
-                if isinstance(turns, list) and turns:
-                    prompts.append(str(turns[0]))
-                else:
-                    prompts.append(str(turns))
-        except Exception as exc:
-            print(f"[eval_external] mt_bench_prompts unavailable ({exc}); falling back to tatsu-lab/alpaca_eval")
-            ds = load_dataset("tatsu-lab/alpaca_eval", split="eval")
-            for row in ds.select(range(min(num_prompts, len(ds)))):
-                prompts.append(str(row["instruction"]))
-    else:
+    if s not in ("humaneval", "gsm8k", "mtbench"):
         raise ValueError(f"Unknown suite '{suite}'. Supported: humaneval, gsm8k, mtbench")
+
+    prompts: List[str] = []
+    try:
+        from datasets import load_dataset
+    except Exception as exc:
+        print(f"[eval_external] datasets unavailable ({exc}); using deterministic fallback prompts for {s}")
+        return [f"Write a short {s} response for prompt {i + 1}." for i in range(num_prompts)]
+
+    try:
+        if s == "humaneval":
+            ds = load_dataset("openai/openai_humaneval", split="test")
+            for row in ds.select(range(min(num_prompts, len(ds)))):
+                prompts.append(row["prompt"])
+        elif s == "gsm8k":
+            ds = load_dataset("openai/gsm8k", "main", split="test")
+            for row in ds.select(range(min(num_prompts, len(ds)))):
+                prompts.append(f"Question: {row['question']}\nAnswer:")
+        elif s == "mtbench":
+            try:
+                ds = load_dataset("HuggingFaceH4/mt_bench_prompts", split="train")
+                for row in ds.select(range(min(num_prompts, len(ds)))):
+                    turns = row.get("turns") or row.get("prompt")
+                    if isinstance(turns, list) and turns:
+                        prompts.append(str(turns[0]))
+                    else:
+                        prompts.append(str(turns))
+            except Exception as exc:
+                print(f"[eval_external] mt_bench_prompts unavailable ({exc}); falling back to tatsu-lab/alpaca_eval")
+                ds = load_dataset("tatsu-lab/alpaca_eval", split="eval")
+                for row in ds.select(range(min(num_prompts, len(ds)))):
+                    prompts.append(str(row["instruction"]))
+    except Exception as exc:
+        print(f"[eval_external] {s} dataset unavailable ({exc}); using deterministic fallback prompts")
+        return [f"Write a short {s} response for prompt {i + 1}." for i in range(num_prompts)]
 
     return prompts
 
@@ -267,7 +275,7 @@ def evaluate_suite(
 def main() -> None:
     parser = argparse.ArgumentParser(description="External benchmark suite (HumanEval, GSM8K, MT-Bench)")
     parser.add_argument("--model", default="Qwen/Qwen2.5-1.5B")
-    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--suites", default="humaneval,gsm8k,mtbench")
     parser.add_argument("--num_prompts", type=int, default=30)
     parser.add_argument("--canvas_len", type=int, default=128)
@@ -284,19 +292,22 @@ def main() -> None:
     dtype = torch.float16 if device.type == "cuda" else torch.float32
 
     tok, mask_id = setup_tokenizer(args.model)
-    ck = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    ck = torch.load(args.checkpoint, map_location="cpu", weights_only=False) if args.checkpoint else {}
     arch = ck.get("arch", {})
 
     draft_vocab_tensor = None
     if args.draft_vocab:
         dv_data = torch.load(args.draft_vocab, map_location="cpu", weights_only=False)
         draft_vocab_tensor = dv_data["token_ids"] if isinstance(dv_data, dict) else dv_data
+        if draft_vocab_tensor.numel() > 1 and bool((draft_vocab_tensor[:-1] <= draft_vocab_tensor[1:]).all()):
+            print("[eval_external] warning: loaded draft_vocab tensor is sorted ascending by token ID; expected descending by frequency.")
         if args.max_draft_vocab is not None and draft_vocab_tensor.numel() > args.max_draft_vocab:
             draft_vocab_tensor = draft_vocab_tensor[: args.max_draft_vocab]
 
-    base_model, drafter = prepare_v3(
+    base_model, drafter, tok, mask_id = prepare_v3(
         args.model,
-        mask_id=mask_id,
+        device=device.type,
+        dtype=dtype,
         k_layers=arch.get("k_layers", 4),
         drafter_r=arch.get("drafter_r", 32),
         drafter_alpha=arch.get("drafter_alpha", 64.0),
@@ -305,9 +316,9 @@ def main() -> None:
         pass2_mode=arch.get("pass2_mode", "soft"),
         fork_k=args.fork_k_override if args.fork_k_override is not None else arch.get("fork_k", 3),
         pass2_w=arch.get("pass2_w", None),
-        draft_vocab=draft_vocab_tensor,
-        dtype=dtype,
     )
+    if draft_vocab_tensor is not None and hasattr(drafter, "set_draft_vocab"):
+        drafter.set_draft_vocab(draft_vocab_tensor.to(device))
     if "drafter" in ck:
         drafter.load_state_dict(ck["drafter"], strict=False)
     base_model = base_model.to(device).eval()
