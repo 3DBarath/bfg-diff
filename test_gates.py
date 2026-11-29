@@ -195,9 +195,16 @@ def test_unit_gate_a(
     input_ids = inputs["input_ids"]
 
     with torch.no_grad():
-        raw_out = base_model.generate(input_ids, max_new_tokens=16, do_sample=False)
+        raw_out = base_model.generate(
+            input_ids, attention_mask=inputs["attention_mask"], max_new_tokens=16, do_sample=False
+        )
         spec_out, stats = generate_speculative_v3(
-            base_model, drafter, input_ids, mask_token_id=mask_id, max_new_tokens=16
+            base_model,
+            drafter,
+            input_ids,
+            mask_token_id=mask_id,
+            max_new_tokens=16,
+            attention_mask=inputs["attention_mask"],
         )
 
     b4_match = torch.equal(raw_out[:, : spec_out.shape[1]], spec_out)

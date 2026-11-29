@@ -718,7 +718,11 @@ class StaticDraftEngine:
                 self.static_draft_logits.copy_(logits)
                 self.static_draft_ids.copy_(torch.argmax(logits, dim=-1))
 
-    def prefill(self, input_ids: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def prefill(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Stage 1 prefill on prompt tokens (length P).
         Writes target KV into target_cache at 0 .. P-1.
         Computes F_ctx (0 .. P-1) and writes prefix KV into draft_cache starting at offset W (W .. W + P - 1).
@@ -727,10 +731,18 @@ class StaticDraftEngine:
         B, P = input_ids.shape
         self.target_cache.reset()
         self.draft_cache.reset()
+        self._pad_lens = None
 
         causal_mask = torch.tril(torch.ones(P, P, dtype=torch.bool, device=self.device))
-        attn_mask = torch.where(causal_mask, 0.0, -1e4).to(self.dtype).unsqueeze(0).unsqueeze(0)
-        pos_ids = torch.arange(P, device=self.device).unsqueeze(0).expand(B, P)
+        if attention_mask is not None and not bool(attention_mask.all()):
+            self._pad_lens = [int((attention_mask[b] == 0).sum().item()) for b in range(B)]
+            key_valid = attention_mask.bool().unsqueeze(1).unsqueeze(1)  # (B, 1, 1, P)
+            valid_mask = causal_mask.unsqueeze(0).unsqueeze(0) & key_valid
+            attn_mask = torch.where(valid_mask, 0.0, -1e4).to(self.dtype)
+            pos_ids = (attention_mask.long().cumsum(-1) - 1).clamp(min=0)
+        else:
+            attn_mask = torch.where(causal_mask, 0.0, -1e4).to(self.dtype).unsqueeze(0).unsqueeze(0)
+            pos_ids = torch.arange(P, device=self.device).unsqueeze(0).expand(B, P)
 
         h = self.base_model.model.embed_tokens(input_ids)
         cos, sin = self.base_model.model.rotary_emb(h, pos_ids)
@@ -921,14 +933,17 @@ class StaticDraftEngine:
             mask = torch.full((B, 1, Q_A, S_active), -1e4, dtype=self.dtype, device=self.device)
 
         mask.fill_(-1e4)
+        pad_lens = getattr(self, "_pad_lens", None)
         for b in range(B):
             cp = cur_pos_list[b]
+            pad_b = pad_lens[b] if pad_lens is not None else 0
+            rope_cp = cp - pad_b
             if pos_verify_override is not None and b == 0:
                 pos_ids[b].copy_(pos_verify_override[0])
             else:
-                pos_ids[b].copy_(torch.arange(cp, cp + Q_A, device=self.device))
-            if cp > 0:
-                mask[b, 0, :, :cp] = 0.0
+                pos_ids[b].copy_(torch.arange(rope_cp, rope_cp + Q_A, device=self.device))
+            if cp > pad_b:
+                mask[b, 0, :, pad_b:cp] = 0.0
 
             if tree_mask_override is not None and b == 0:
                 mask[b, 0, :, cp : cp + Q_A].copy_(tree_mask_override)
@@ -1080,12 +1095,15 @@ class StaticDraftEngine:
             attn_mask = torch.full((B, 1, W, W + S_active), -1e4, dtype=self.dtype, device=self.device)
 
         attn_mask.fill_(-1e4)
+        pad_lens = getattr(self, "_pad_lens", None)
         for b in range(B):
             cp = cur_pos_list[b]
-            pos_draft[b].copy_(torch.arange(cp, cp + W, device=self.device))
+            pad_b = pad_lens[b] if pad_lens is not None else 0
+            rope_cp = cp - pad_b
+            pos_draft[b].copy_(torch.arange(rope_cp, rope_cp + W, device=self.device))
             attn_mask[b, 0, :, :W] = 0.0
-            if cp > 0:
-                attn_mask[b, 0, :, W : W + cp] = 0.0
+            if cp > pad_b:
+                attn_mask[b, 0, :, W + pad_b : W + cp] = 0.0
 
         h_tap = None
         p_start = self.k_layers - self.pass2_layers
@@ -1709,6 +1727,7 @@ def generate_speculative_v3(
     step_callback: Optional[Callable[[dict], None]] = None,
     tree_mode: str = "auto",
     q_a: Optional[int] = None,
+    attention_mask: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, dict]:
     """BFG-Diff v4 Speculative Decoding:
     - 100% Lossless mathematical parity to greedy base_model autoregressive decoding.
@@ -1768,7 +1787,10 @@ def generate_speculative_v3(
     if engine.device.type == "cuda":
         torch.cuda.synchronize()
     t_prefill_start = time.perf_counter()
-    logits_0, f_ctx_last = engine.prefill(input_ids)
+    if attention_mask is not None:
+        logits_0, f_ctx_last = engine.prefill(input_ids, attention_mask=attention_mask)
+    else:
+        logits_0, f_ctx_last = engine.prefill(input_ids)
     if temperature == 0.0:
         next_token = torch.argmax(logits_0[:, -1:], dim=-1)  # (B, 1) token at position P
     else:
