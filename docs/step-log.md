@@ -1204,6 +1204,15 @@ Benchmarked `runs/bfg-lora-mlp/last.pt` (recon + gen, suppression on) ->
 - **Verification**:
   - `python3 -m py_compile benchmark.py tools/eval_external.py`, `bash -n scripts/kaggle_3b_pipeline.sh`, and `git diff --check`.
 
+## 69. Record Verified `Qwen2.5-3B` T4 Results & Fix `tools/eval_external.py` Checkpoint/Vocab Loading (2026-12-03)
+- **`docs/findings.md`**: Added Section 10.17 with the verified `Qwen/Qwen2.5-3B` T4 `benchmark.py` results (`v5.2c B-Fork K=2 w5`: `39.8 TPS` / `1.47x` vs `Q=1` / `alpha=2.05` at 32k; `39.7 TPS` / `2.03x` vs HF / `alpha=2.02` at 16k; beating both `v4.2` and `K=1` D-Loop).
+- **`tools/eval_external.py`**: Fixed 6 bugs causing untrained drafter evaluation (`alpha ~ 1.02`):
+  - Loaded `ck["drafter_state_dict"]` (with fallback to `ck["drafter"]`), `dv_data["draft_vocab_ids"]`, and `arch["r"]` / `arch["alpha"]` / `arch["num_draft_steps"]` / `arch["soft_topk"]`.
+  - Called `drafter.merge_ghost_weights(dtype=dtype)` and passed `max_len=1024, v_tokens=7, draft_vocab_ids=...` + `capture_cuda_graphs(mask_id)` to `StaticDraftEngine`.
+  - Fixed `a1..a4` aggregation to read `stats["a_plus_1..4"]`.
+- **Verification**:
+  - `python3 -m py_compile tools/eval_external.py` and `git diff --check`.
+
 
 ## 67. Zero-GPU Preparation Sprint: Gate A B=4 Parity, Tooling Hardening, Kaggle 3B/1.5B Runbooks & Paper Draft (2026-11-29)
 - **Workstream 1 (`tools/eval_external.py`, `tools/hf_sync.py`, `tests/test_tooling.py`)**:

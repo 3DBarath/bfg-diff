@@ -209,15 +209,16 @@ def evaluate_suite(
         gen = out_ids[0, p_len:].cpu()
         spec_tokens += int(gen.numel())
         spec_time += dt
-        spec_steps += int(stats.get("steps", stats.get("n_steps", 0)))
+        p_steps = int(stats.get("steps", stats.get("n_steps", 0)))
+        spec_steps += p_steps
         if "ttft_ms" in stats:
             spec_ttfts.append(float(stats["ttft_ms"]))
         if "step_ms_list" in stats:
             spec_step_ms.extend(float(x) for x in stats["step_ms_list"])
 
         for k in range(4):
-            acc_counts[k] += int(stats.get(f"acc_offset{k + 1}_hits", 0))
-            acc_totals[k] += int(stats.get(f"acc_offset{k + 1}_total", 0))
+            acc_counts[k] += float(stats.get(f"a_plus_{k + 1}", 0.0)) * max(1, p_steps)
+            acc_totals[k] += max(1, p_steps)
 
         ref = hf_refs[idx]
         min_len = min(gen.numel(), ref.numel())
@@ -298,7 +299,10 @@ def main() -> None:
     draft_vocab_tensor = None
     if args.draft_vocab:
         dv_data = torch.load(args.draft_vocab, map_location="cpu", weights_only=False)
-        draft_vocab_tensor = dv_data["token_ids"] if isinstance(dv_data, dict) else dv_data
+        if isinstance(dv_data, dict):
+            draft_vocab_tensor = dv_data.get("draft_vocab_ids", dv_data.get("token_ids"))
+        else:
+            draft_vocab_tensor = dv_data
         if draft_vocab_tensor.numel() > 1 and bool((draft_vocab_tensor[:-1] <= draft_vocab_tensor[1:]).all()):
             print("[eval_external] warning: loaded draft_vocab tensor is sorted ascending by token ID; expected descending by frequency.")
         if args.max_draft_vocab is not None and draft_vocab_tensor.numel() > args.max_draft_vocab:
@@ -309,23 +313,39 @@ def main() -> None:
         device=device.type,
         dtype=dtype,
         k_layers=arch.get("k_layers", 4),
-        drafter_r=arch.get("drafter_r", 32),
-        drafter_alpha=arch.get("drafter_alpha", 64.0),
+        drafter_r=arch.get("r", arch.get("drafter_r", 32)),
+        drafter_alpha=arch.get("alpha", arch.get("drafter_alpha", 64.0)),
+        num_draft_steps=arch.get("num_draft_steps", 1),
+        soft_topk=arch.get("soft_topk", 4),
         pass2_layers=arch.get("pass2_layers", 1),
         refine_bottleneck=arch.get("refine_bottleneck", 256),
         pass2_mode=arch.get("pass2_mode", "soft"),
         fork_k=args.fork_k_override if args.fork_k_override is not None else arch.get("fork_k", 3),
         pass2_w=arch.get("pass2_w", None),
     )
-    if draft_vocab_tensor is not None and hasattr(drafter, "set_draft_vocab"):
-        drafter.set_draft_vocab(draft_vocab_tensor.to(device))
-    if "drafter" in ck:
-        drafter.load_state_dict(ck["drafter"], strict=False)
+    sd = ck.get("drafter_state_dict", ck.get("drafter"))
+    if sd is not None:
+        drafter.load_state_dict(sd, strict=False)
+        print(f"[eval_external] Loaded {len(sd)} drafter tensors from {args.checkpoint}.")
+    drafter.merge_ghost_weights(dtype=dtype)
     base_model = base_model.to(device).eval()
     drafter = drafter.to(device).eval()
 
-    engine = StaticDraftEngine(base_model, drafter, q_a=args.q_a, device=device, dtype=dtype)
-    graphed_runner = GraphedCausalRunner(base_model, device=device, dtype=dtype) if device.type == "cuda" else None
+    engine = StaticDraftEngine(
+        base_model,
+        drafter,
+        max_len=1024,
+        batch_size=1,
+        v_tokens=7,
+        q_a=args.q_a,
+        device=device.type,
+        dtype=dtype,
+        use_cuda_graph=(device.type == "cuda"),
+        draft_vocab_ids=draft_vocab_tensor.to(device) if draft_vocab_tensor is not None else None,
+    )
+    if device.type == "cuda":
+        engine.capture_cuda_graphs(mask_id)
+    graphed_runner = GraphedCausalRunner(base_model, max_len=1024, device=device.type, dtype=dtype) if device.type == "cuda" else None
 
     suites = [s.strip() for s in args.suites.split(",") if s.strip()]
     results: List[Dict[str, Any]] = []

@@ -2172,3 +2172,21 @@ Controlled evaluation on NVIDIA T4 (`Qwen/Qwen2.5-1.5B`, 50 unseen `GEN_PROMPTS`
 2. **B-Fork (`K=2`) vs. D-Loop (`K=1`) controlled ablation** on identical weights: `K=2` gains `+6.4 pp` on `A_+2` (`41.4% vs 35.0%`), `+0.08` alpha (`2.35 vs 2.27`), and `+2.2 TPS` (`75.4 vs 73.2`) at nearly identical draft latency (`4.54 vs 4.41 ms`).
 3. **Inference provider telemetry:** TTFT overhead is only `+0.8 to +1.8 ms` (`~40.2–41.7 ms` vs `38.8–40.7 ms` Q=1), TPOT drops `-36%` (`20.36 -> 12.92–13.10 ms/tok`), Peak VRAM stays `3.78–4.15 GB`, and 100% of greedy mismatches across all runs occurred at base logit margins `<= 0.0312` (0–2 fp16 ULPs).
 4. **Negative result (EGGROLL discrete-alpha ES):** Optimizing discrete tree-match alpha (`pop=32, gens=150, sigma=0.005, lr=0.003`) drifted Pass-2 validation alpha from `3.0469 -> 1.7578` and collapsed unseen `A_+2..A_+4` to `0.0%` (frozen Pass 1 preserved `A_+1 = 71.3%`) due to flat step-function equality plateaus and unclipped LoRA perturbation drift.
+
+### 10.17 Verified Controlled T4 Results: `Qwen/Qwen2.5-3B` Scaling (0.593% PEFT) (2026-12-03)
+
+Controlled evaluation on NVIDIA T4 (`Qwen/Qwen2.5-3B`, 50 unseen `GEN_PROMPTS`, `C=128`, `B=1`, `Q_A=16` Tree, Graphed `Q=1` baseline `27.0 TPS`, Raw HF `19.6–20.7 TPS`):
+
+| Variant | Vocab | TPS (`vs Q=1` / `vs HF`) | Alpha | A_+1 / A_+2 / A_+3 / A_+4 | Leaf-Hedge | T_verify / T_draft | TTFT (vs Q=1) | TPOT | P50/P99 Step | Peak VRAM | Exact Match (Max Margin) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| v4.2 Tail Control | 32k | 39.2 (1.45x / 1.92x) | 1.93 | 58.8 / 28.9 / 7.7 / 1.1% | 32.2% (1003/3115) | 42.87 / 5.07 ms | 52.18 ms (50.80) | 25.49 ms | 48.1 / 51.6 ms | 7470.7 MB | 88.0% (<=0.0156) |
+| v4.2 Tail Control | 16k | 39.3 (1.46x / 1.90x) | 1.92 | 58.0 / 28.5 / 7.5 / 1.0% | 31.5% (989/3135) | 42.78 / 4.78 ms | 51.80 ms (49.85) | 25.45 ms | 47.8 / 51.3 ms | 7228.0 MB | 86.0% (<=0.0156) |
+| v5.2c B-Fork (K=2, w5) | 32k | **39.8** (1.47x / 1.93x) | **2.05** | **63.3 / 31.5 / 11.7 / 2.7%** | **37.6%** (1106/2945) | 42.87 / 7.04 ms | 51.68 ms (49.76) | **25.14 ms** | 50.2 / 54.3 ms | 7717.6 MB | 86.0% (<=0.0156) |
+| v5.2c B-Fork (K=2, w5) | 16k | 39.7 (1.47x / **2.03x**) | 2.02 | 61.9 / 30.7 / 10.9 / 2.2% | 36.0% (1072/2980) | 42.89 / 6.47 ms | 53.88 ms (52.17) | 25.19 ms | 49.7 / 53.7 ms | 7460.7 MB | 88.0% (<=0.0156) |
+| D-Loop Ablation (K=1, w5) | 16k | 38.6 (1.43x / 1.89x) | 1.96 | 61.7 / 24.7 / 10.2 / 2.6% | 35.8% (1100/3076) | 42.77 / 6.27 ms | 53.59 ms (50.39) | 25.87 ms | 49.5 / 52.8 ms | 7441.0 MB | 88.0% (<=0.0156) |
+
+#### Key 3B Scaling Takeaways:
+1. **B-Fork Wins on Both $\alpha$ AND Wall-Clock TPS at 3B:** At 3B scale (`T_verify = 42.87 ms`), the `+1.97 ms` draft delta (`7.04 vs 5.07 ms`) is completely amortized by the `+0.12` acceptance gain (`2.05 vs 1.93`), lifting `v5.2c B-Fork` ahead of `v4.2` in both **TPS (`39.8 vs 39.2` at 32k; `39.7 vs 39.3` at 16k)** and **wall-clock speedup (`2.03x` vs HF at 16k)**.
+2. **Deep-Slot Amplification:** `v5.2c` boosts $A_{+1}$ by `+4.5 pp` (`63.3% vs 58.8%`), $A_{+3}$ by `+4.0 pp` (`11.7% vs 7.7%`), and $A_{+4}$ by **2.45x** (`2.7% vs 1.1%`).
+3. **Controlled `K=2` vs `K=1` Ablation on 3B:** On identical weights (`16k`), `K=2` B-Fork beats `K=1` D-Loop by `+6.0 pp` on $A_{+2}$ (`30.7% vs 24.7%`), `+0.06` $\alpha$ (`2.02 vs 1.96`), and `+1.1 TPS` (`39.7 vs 38.6`).
+4. **External Eval Bug Discovered & Fixed:** The initial `eval_3b_*.json` runs reported `alpha ~ 1.02` because `tools/eval_external.py` looked for `ck["drafter"]` instead of `ck["drafter_state_dict"]`, `dv_data["token_ids"]` instead of `dv_data["draft_vocab_ids"]`, `arch["drafter_r"]` instead of `arch["r"]`, omitted `num_draft_steps` / `merge_ghost_weights()` / `StaticDraftEngine(..., draft_vocab_ids=..., max_len=1024, v_tokens=7)`, and read `acc_offset*_hits` instead of `a_plus_*`. Fixed in `tools/eval_external.py`.
