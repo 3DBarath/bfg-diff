@@ -791,7 +791,7 @@ class WeightTiedTopKDrafter(nn.Module):
 
 def load_base_model(model_name: str, device: str = "cpu", dtype: torch.dtype = torch.float32) -> AutoModelForCausalLM:
     """Load the unmodified frozen base model."""
-    kwargs = {"attn_implementation": "sdpa"}
+    kwargs = {"attn_implementation": "sdpa", "low_cpu_mem_usage": True}
     try:
         model = AutoModelForCausalLM.from_pretrained(model_name, dtype=dtype, local_files_only=True, **kwargs)
     except (TypeError, Exception):

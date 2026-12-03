@@ -1189,6 +1189,15 @@ Benchmarked `runs/bfg-lora-mlp/last.pt` (recon + gen, suppression on) ->
 - **Verification**:
   - `python3 -m py_compile *.py tools/*.py` and `git diff --check`.
 
+## 67. Harden `Qwen2.5-3B` Kaggle Pipeline Against 29 GB CPU RAM OOM & Log Freezes (2026-12-03)
+- **`model.py` (`load_base_model`)**: Added `"low_cpu_mem_usage": True` to `AutoModelForCausalLM.from_pretrained(...)` kwargs so `Qwen2.5-3B` loads directly in fp16 (~6 GB host RAM instead of ~12+ GB).
+- **`scripts/kaggle_3b_pipeline.sh`**:
+  - Added `--stage` flag (`data`, `v42`, `v52b`, `eval`, or `all`, default `all`).
+  - Reduced defaults to `NUM_SEQS=6000`, `STEPS_V42=3000`, `STEPS_V52B=2000`, `--save_every 500`, and `eval_external.py --num_prompts 20`.
+  - Staggered 2-GPU `generate_onpolicy.py` launch by `sleep 90` with `OMP_NUM_THREADS=2`, ran `v42` and `v52b` sequentially on `CUDA_VISIBLE_DEVICES=0` with auto-resume from HF (`bfg_v42_tail_3b/last.pt`, `bfg_v52b_3b_k2_w5/last.pt`), and added 60s single-line progress polling over log files to prevent Kaggle notebook log viewer freezes.
+- **Verification**:
+  - `python3 -m py_compile model.py`, `bash -n scripts/kaggle_3b_pipeline.sh`, and `git diff --check`.
+
 
 ## 67. Zero-GPU Preparation Sprint: Gate A B=4 Parity, Tooling Hardening, Kaggle 3B/1.5B Runbooks & Paper Draft (2026-11-29)
 - **Workstream 1 (`tools/eval_external.py`, `tools/hf_sync.py`, `tests/test_tooling.py`)**:
