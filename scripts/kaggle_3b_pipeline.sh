@@ -294,52 +294,63 @@ run_stage_eval() {
         hf_download "bfg_v52b_3b_k2_w5/last.pt" "runs"
     fi
 
+    run_bench_if_needed() {
+        local label="$1"
+        local log_file="$2"
+        shift 2
+        if [[ -f "${log_file}" ]] && grep -q "BENCHMARK RESULTS" "${log_file}" 2>/dev/null; then
+            echo "[${label}] Already completed (${log_file}); skipping."
+            return 0
+        fi
+        CUDA_VISIBLE_DEVICES=0 python benchmark.py "$@" > "${log_file}" 2>&1 &
+        monitor_pids "${label}" "${log_file}" $!
+    }
+
     echo "[eval] Running benchmark.py suite on GPU 0..."
-    CUDA_VISIBLE_DEVICES=0 python benchmark.py --model "${MODEL}" --checkpoint "${STAGE1_DIR}/last.pt" \
-        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 32768 --q_a 16 --tree_mode tree \
-        > "${LOG_DIR}/bench_3b_v42_32k.log" 2>&1 &
-    monitor_pids "bench-v42-32k" "${LOG_DIR}/bench_3b_v42_32k.log" $!
+    run_bench_if_needed "bench-v42-32k" "${LOG_DIR}/bench_3b_v42_32k.log" \
+        --model "${MODEL}" --checkpoint "${STAGE1_DIR}/last.pt" \
+        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 32768 --q_a 16 --tree_mode tree
 
-    CUDA_VISIBLE_DEVICES=0 python benchmark.py --model "${MODEL}" --checkpoint "${STAGE1_DIR}/last.pt" \
-        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 16384 --q_a 16 --tree_mode tree \
-        > "${LOG_DIR}/bench_3b_v42_16k.log" 2>&1 &
-    monitor_pids "bench-v42-16k" "${LOG_DIR}/bench_3b_v42_16k.log" $!
+    run_bench_if_needed "bench-v42-16k" "${LOG_DIR}/bench_3b_v42_16k.log" \
+        --model "${MODEL}" --checkpoint "${STAGE1_DIR}/last.pt" \
+        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 16384 --q_a 16 --tree_mode tree
 
-    CUDA_VISIBLE_DEVICES=0 python benchmark.py --model "${MODEL}" --checkpoint "${STAGE2_K2_DIR}/last.pt" \
-        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 32768 --q_a 16 --tree_mode tree \
-        > "${LOG_DIR}/bench_3b_v52c_k2_32k.log" 2>&1 &
-    monitor_pids "bench-v52c-32k" "${LOG_DIR}/bench_3b_v52c_k2_32k.log" $!
+    run_bench_if_needed "bench-v52c-32k" "${LOG_DIR}/bench_3b_v52c_k2_32k.log" \
+        --model "${MODEL}" --checkpoint "${STAGE2_K2_DIR}/last.pt" \
+        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 32768 --q_a 16 --tree_mode tree
 
-    CUDA_VISIBLE_DEVICES=0 python benchmark.py --model "${MODEL}" --checkpoint "${STAGE2_K2_DIR}/last.pt" \
-        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 16384 --q_a 16 --tree_mode tree \
-        > "${LOG_DIR}/bench_3b_v52c_k2_16k.log" 2>&1 &
-    monitor_pids "bench-v52c-16k" "${LOG_DIR}/bench_3b_v52c_k2_16k.log" $!
+    run_bench_if_needed "bench-v52c-16k" "${LOG_DIR}/bench_3b_v52c_k2_16k.log" \
+        --model "${MODEL}" --checkpoint "${STAGE2_K2_DIR}/last.pt" \
+        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 16384 --q_a 16 --tree_mode tree
 
-    CUDA_VISIBLE_DEVICES=0 python benchmark.py --model "${MODEL}" --checkpoint "${STAGE2_K2_DIR}/last.pt" \
-        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 16384 --q_a 16 --tree_mode tree --fork_k_override 1 \
-        > "${LOG_DIR}/bench_3b_dloop_k1_16k.log" 2>&1 &
-    monitor_pids "bench-dloop-16k" "${LOG_DIR}/bench_3b_dloop_k1_16k.log" $!
+    run_bench_if_needed "bench-dloop-16k" "${LOG_DIR}/bench_3b_dloop_k1_16k.log" \
+        --model "${MODEL}" --checkpoint "${STAGE2_K2_DIR}/last.pt" \
+        --draft_vocab "${VOCAB_PATH}" --max_draft_vocab 16384 --q_a 16 --tree_mode tree --fork_k_override 1
 
     echo "[eval] Running tools/eval_external.py (--num_prompts 20)..."
-    CUDA_VISIBLE_DEVICES=0 python tools/eval_external.py \
-        --model "${MODEL}" \
-        --checkpoint "${STAGE1_DIR}/last.pt" \
-        --draft_vocab "${VOCAB_PATH}" \
-        --suites humaneval,gsm8k,mtbench \
-        --num_prompts 20 \
-        --out_json "${LOG_DIR}/eval_3b_v42.json" \
-        > "${LOG_DIR}/eval_3b_v42.log" 2>&1 &
-    monitor_pids "ext-v42" "${LOG_DIR}/eval_3b_v42.log" $!
+    if [[ ! -f "${LOG_DIR}/eval_3b_v42.json" ]]; then
+        CUDA_VISIBLE_DEVICES=0 python tools/eval_external.py \
+            --model "${MODEL}" \
+            --checkpoint "${STAGE1_DIR}/last.pt" \
+            --draft_vocab "${VOCAB_PATH}" \
+            --suites humaneval,gsm8k,mtbench \
+            --num_prompts 20 \
+            --out_json "${LOG_DIR}/eval_3b_v42.json" \
+            > "${LOG_DIR}/eval_3b_v42.log" 2>&1 &
+        monitor_pids "ext-v42" "${LOG_DIR}/eval_3b_v42.log" $!
+    fi
 
-    CUDA_VISIBLE_DEVICES=0 python tools/eval_external.py \
-        --model "${MODEL}" \
-        --checkpoint "${STAGE2_K2_DIR}/last.pt" \
-        --draft_vocab "${VOCAB_PATH}" \
-        --suites humaneval,gsm8k,mtbench \
-        --num_prompts 20 \
-        --out_json "${LOG_DIR}/eval_3b_v52c_k2_w5.json" \
-        > "${LOG_DIR}/eval_3b_v52c_k2_w5.log" 2>&1 &
-    monitor_pids "ext-v52c" "${LOG_DIR}/eval_3b_v52c_k2_w5.log" $!
+    if [[ ! -f "${LOG_DIR}/eval_3b_v52c_k2_w5.json" ]]; then
+        CUDA_VISIBLE_DEVICES=0 python tools/eval_external.py \
+            --model "${MODEL}" \
+            --checkpoint "${STAGE2_K2_DIR}/last.pt" \
+            --draft_vocab "${VOCAB_PATH}" \
+            --suites humaneval,gsm8k,mtbench \
+            --num_prompts 20 \
+            --out_json "${LOG_DIR}/eval_3b_v52c_k2_w5.json" \
+            > "${LOG_DIR}/eval_3b_v52c_k2_w5.log" 2>&1 &
+        monitor_pids "ext-v52c" "${LOG_DIR}/eval_3b_v52c_k2_w5.log" $!
+    fi
 
     echo "[sync] Uploading logs and JSONs to ${HF_REPO}..."
     for f in "${LOG_DIR}"/*; do

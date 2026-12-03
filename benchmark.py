@@ -244,6 +244,44 @@ class GraphedCausalRunner:
         self._step_kernel(cur_pos + 1)
         return self.static_logits
 
+    def generate(
+        self,
+        input_ids: torch.Tensor,
+        max_new_tokens: int = 128,
+        eos_token_id: Optional[int] = None,
+        temperature: float = 0.0,
+    ) -> Tuple[torch.Tensor, dict]:
+        """Greedy or sampled autoregressive generation using prefill + graphed Q=1 steps."""
+        B, P_len = input_ids.shape
+        assert B == 1, "GraphedCausalRunner.generate only supports batch_size=1"
+        logits, ttft_ms = self.prefill(input_ids)
+        if temperature == 0.0:
+            cur_tok = torch.argmax(logits, dim=-1)
+        else:
+            probs = F.softmax(logits / max(1e-4, temperature), dim=-1)
+            cur_tok = torch.multinomial(probs.view(-1, probs.shape[-1]), 1).view(1, 1)
+
+        generated = [input_ids, cur_tok]
+        step_ms_list = []
+        if eos_token_id is None or int(cur_tok.item()) != eos_token_id:
+            for step_idx in range(1, max_new_tokens):
+                cur_pos = P_len + step_idx - 1
+                sync_device()
+                t_step = time.perf_counter()
+                logits_step = self.step(cur_tok, cur_pos)
+                if temperature == 0.0:
+                    cur_tok = torch.argmax(logits_step, dim=-1)
+                else:
+                    probs = F.softmax(logits_step / max(1e-4, temperature), dim=-1)
+                    cur_tok = torch.multinomial(probs.view(-1, probs.shape[-1]), 1).view(1, 1)
+                sync_device()
+                step_ms_list.append((time.perf_counter() - t_step) * 1000.0)
+                generated.append(cur_tok)
+                if eos_token_id is not None and int(cur_tok.item()) == eos_token_id:
+                    break
+
+        return torch.cat(generated, dim=1), {"ttft_ms": ttft_ms, "step_ms_list": step_ms_list}
+
 def setup_cpu_threads():
     """Auto-detect physical core count and pin PyTorch CPU execution once at startup."""
     if not torch.cuda.is_available():

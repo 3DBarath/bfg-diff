@@ -1198,6 +1198,12 @@ Benchmarked `runs/bfg-lora-mlp/last.pt` (recon + gen, suppression on) ->
 - **Verification**:
   - `python3 -m py_compile model.py`, `bash -n scripts/kaggle_3b_pipeline.sh`, and `git diff --check`.
 
+## 68. Add `GraphedCausalRunner.generate` & Resumable `eval` Skip Checks (2026-12-03)
+- **`benchmark.py`**: Added `GraphedCausalRunner.generate(input_ids, max_new_tokens, eos_token_id, temperature)` wrapping `prefill` + `step` and returning `(output_ids, {"ttft_ms", "step_ms_list"})` to fix `AttributeError` in `tools/eval_external.py`.
+- **`scripts/kaggle_3b_pipeline.sh`**: Added `run_bench_if_needed` and `eval_*.json` skip guards in `run_stage_eval` so re-running `--stage eval` skips already-completed `benchmark.py` and `eval_external.py` runs.
+- **Verification**:
+  - `python3 -m py_compile benchmark.py tools/eval_external.py`, `bash -n scripts/kaggle_3b_pipeline.sh`, and `git diff --check`.
+
 
 ## 67. Zero-GPU Preparation Sprint: Gate A B=4 Parity, Tooling Hardening, Kaggle 3B/1.5B Runbooks & Paper Draft (2026-11-29)
 - **Workstream 1 (`tools/eval_external.py`, `tools/hf_sync.py`, `tests/test_tooling.py`)**:
