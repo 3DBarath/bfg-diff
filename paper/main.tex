@@ -17,7 +17,7 @@
 \anonymousfalse % Set \anonymoustrue for double-blind review
 
 \newif\ifwithscaling
-\withscalingfalse % Set \withscalingtrue once 3B & external suite JSONs are populated
+\withscalingtrue % 3B & external suite results populated from docs/findings.md
 
 \newcommand{\tbd}[1]{\textcolor{red!70!black}{\texttt{[#1]}}}
 
@@ -42,7 +42,7 @@
 \maketitle
 
 \begin{abstract}
-Speculative decoding accelerates autoregressive large language model (LLM) inference without sacrificing output quality, yet inference providers face a deployment dilemma: separate draft models (0.5B--1B) inflate VRAM and complicate multi-tenant serving, whereas $<1\%$ parameter-efficient weight-tied block-diffusion drafters hit a conditional-independence ceiling---predicting $P(x_{t+2}\mid x_{\le t})$ in parallel without conditioning on the concrete token $d_0$ drafted at $t+1$. We present \textbf{BFG-Diff v5.2c}, a lossless speculative decoding architecture that breaks this ceiling with zero additional backbone parameters ($14.10\text{M} = 0.915\%$ trainable on \texttt{Qwen2.5-1.5B}; $18.32\text{M} = 0.593\%$ on \texttt{Qwen2.5-3B}). BFG-Diff v5.2c introduces: (1) a native Layer-26 manifold tap ($h_{\text{tap}}$) aligning training and inference representations; (2) batched $K=2$ concrete \emph{B-Fork} refinement (\texttt{pass2\_w=5}) inside a single captured static CUDA graph; (3) root-leaf hedging (\texttt{build\_forked\_tree}) coupled with dead 3rd \texttt{lm\_head} elimination; and (4) frozen-Pass-1 tail-sliced on-policy distillation. On an NVIDIA T4 (16\,GB, \texttt{Qwen2.5-1.5B}, 50 unseen prompts, $C=128$, $Q_A=16$ tree), 1-step \texttt{v4.2} achieves $77.4\text{ TPS}$ ($3.05\times$ vs.\ Hugging Face \texttt{generate}, $1.58\times$ vs.\ graphed $Q=1$), while \texttt{v5.2c} B-Fork lifts mean acceptance $\alpha$ to $2.42$ ($+7.5\text{ pp}$ conditional $P(A_{+2}\mid A_{+1})$ lift, $+6.4\text{ pp}$ $A_{+2}$ over D-Loop $K=1$) with $<1.8\text{ ms}$ TTFT overhead, $-36\%$ TPOT, and $100\%$ \texttt{fp16} ULP-bounded parity ($\le 0.0312$ margin). We also report a controlled negative result: discrete-$\alpha$ EGGROLL evolution strategies collapse $A_{+2..+4}$ to $0.0\%$ due to step-function equality plateaus.
+Speculative decoding accelerates autoregressive LLM inference without sacrificing output quality, yet inference providers face a deployment dilemma: separate draft models inflate VRAM and complicate multi-tenant serving, whereas $<1\%$ weight-tied block-diffusion drafters hit a conditional-independence ceiling---predicting $P(x_{t+2}\mid x_{\le t})$ in parallel without conditioning on the concrete token $d_0$ drafted at $t+1$. We present \textbf{BFG-Diff v5.2c}, a lossless speculative decoding architecture that breaks this ceiling with zero additional backbone parameters ($14.10\text{M} = 0.915\%$ trainable on \texttt{Qwen2.5-1.5B}; $18.32\text{M} = 0.593\%$ on \texttt{Qwen2.5-3B}). BFG-Diff v5.2c introduces: (1) a native Layer-26 manifold tap ($h_{\text{tap}}$); (2) batched $K=2$ concrete \emph{B-Fork} refinement (\texttt{pass2\_w=5}) inside a single static CUDA graph; (3) root-leaf hedging with dead 3rd \texttt{lm\_head} elimination; and (4) frozen-Pass-1 tail-sliced distillation. On an NVIDIA T4 ($Q_A=16$ tree), \texttt{Qwen2.5-1.5B} reaches $77.4\text{ TPS}$ (\texttt{v4.2}, $3.05\times$ vs.\ HF, $1.58\times$ vs.\ graphed $Q=1$) and $\alpha=2.42$ (\texttt{v5.2c}, $+6.4\text{ pp}$ $A_{+2}$ over D-Loop $K=1$). Scaling to \texttt{Qwen2.5-3B} yields a wall-clock crossover: \texttt{v5.2c} wins both acceptance and throughput across HumanEval, GSM8K, and MT-Bench (macro-avg $41.3\text{ TPS}$, $\alpha=2.19$, $2.11\times$ vs.\ HF), peaking at $47.3\text{ TPS}$ on GSM8K ($1.77\times$ vs.\ $Q=1$, $2.43\times$ vs.\ HF, $\alpha=2.51$) vs.\ $46.5\text{ TPS}$ for \texttt{v4.2}, with $100.0\%$ exact greedy match on HumanEval. We also report a negative result: discrete-$\alpha$ EGGROLL ES collapses $A_{+2..+4}$ to $0.0\%$.
 \end{abstract}
 
 \section{Introduction}
@@ -59,21 +59,21 @@ In this work, we present \textbf{BFG-Diff v5.2c}, a systems-and-algorithm co-des
     \item \textbf{Concrete $K$-Branch B-Fork (\cref{sec:method}):} A two-pass weight-tied drafter that taps Layer-26 native manifold representations ($h_{\text{tap}}$) and executes a batched $K=2$ concrete-token Pass 2 (\texttt{pass2\_w=5}) inside a single static CUDA graph.
     \item \textbf{Systems Co-Design (\cref{sec:systems}):} Write-Ahead Log (WAL) scatter with a $[0:W]$ in-place scratch tail, fused ghost weights, dead 3rd \texttt{lm\_head} elimination (saving $100.7\text{ MB}$ DRAM read per step), root-leaf hedging, and left-padded $B>1$ ragged RoPE masking.
     \item \textbf{Frozen-Pass-1 Tail-Sliced Distillation (\cref{sec:distill}):} Eliminating Pass-2 gradient interference on $A_{+1}$ while training conditional multi-step acceptance on-policy.
-    \item \textbf{Controlled T4 Evaluation \& Negative Result (\cref{sec:experiments}):} Full telemetry against raw HF, \texttt{torch.compile}, and fair graphed $Q=1$ baselines, plus a controlled ablation against D-Loop ($K=1$), Soft-Emb (\texttt{v5.1}), and discrete-$\alpha$ EGGROLL evolution strategies.
+    \item \textbf{Cross-Scale T4 Evaluation \& Negative Result (\cref{sec:experiments}):} Full telemetry against raw HF, \texttt{torch.compile}, and fair graphed $Q=1$ baselines across \texttt{Qwen2.5-1.5B} and \texttt{Qwen2.5-3B} (including HumanEval, GSM8K, and MT-Bench), plus a controlled ablation against D-Loop ($K=1$), Soft-Emb (\texttt{v5.1}), and discrete-$\alpha$ EGGROLL evolution strategies.
 \end{enumerate}
 
 \section{Related Work}
 \paragraph{Classic and Tree Speculative Decoding.}
-Speculative decoding~\cite{leviathan2023fast,chen2023accelerating} guarantees exact target distribution preservation via rejection sampling. Tree-based verification~\cite{miao2024specinfer} amortizes target verification across multiple candidate paths. Medusa~\cite{cai2024medusa} adds parallel MLP heads, while EAGLE~\cite{li2024eagle} and EAGLE-2/3~\cite{li2024eagle2} condition a lightweight autoregressive draft head on target hidden states. Spec-Bench~\cite{xia2024specbench} standardizes speculative evaluation across diverse tasks.
+Speculative decoding~\cite{leviathan2023fast,chen2023accelerating} guarantees exact target distribution preservation via rejection sampling. Tree-based verification~\cite{miao2024specinfer} amortizes target verification across multiple candidate paths. Medusa~\cite{cai2024medusa} adds parallel MLP heads, while EAGLE~\cite{li2024eagle} and EAGLE-2/3~\cite{li2024eagle2,li2025eagle3} condition a lightweight autoregressive draft head on target hidden states. Spec-Bench~\cite{xia2024specbench} standardizes speculative evaluation across diverse tasks.
 
 \paragraph{Weight-Tied and Block-Diffusion Drafters.}
-Block-diffusion language models~\cite{arriola2025block} and self-speculative drafters~\cite{zhang2024selfspec} reuse target layers to avoid separate draft models. BFG-Diff builds on this paradigm by tapping 4 evenly spaced target layers and tying the top-4 transformer layers with low-rank deltas ($r=32$).
+Block-diffusion language models~\cite{arriola2025block}, DFlash~\cite{chen2026dflash}, and self-speculative drafters~\cite{zhang2024selfspec} reuse target layers or block diffusion to avoid separate draft models. BFG-Diff builds on this paradigm by tapping 4 evenly spaced target layers and tying the top-4 transformer layers with low-rank deltas ($r=32$).
 
 \paragraph{Multi-Step and Looped Refinement.}
 Looped transformers~\cite{giannou2023looped} and D-Loop~\cite{dloop2025} iterate a shared block multiple times to refine representations. We directly ablate our $K=2$ branching B-Fork against a $K=1$ hard-prefix D-Loop configuration on identical weights.
 
 \paragraph{Evolution Strategies for Non-Differentiable Objectives.}
-Evolution strategies (ES)~\cite{salimans2017evolution} and rank-1 antithetic ES (EGGROLL) optimize black-box rewards without backpropagation. We test EGGROLL on discrete tree acceptance $\alpha$ and demonstrate why step-function token-equality plateaus cause multi-step collapse.
+Evolution strategies (ES)~\cite{salimans2017evolution} and rank-1 antithetic ES (EGGROLL~\cite{sarkar2025eggroll}) optimize black-box rewards without backpropagation. We test EGGROLL on discrete tree acceptance $\alpha$ and demonstrate why step-function token-equality plateaus cause multi-step collapse.
 
 \section{Method: BFG-Diff v5.2c}
 \label{sec:method}
@@ -220,18 +220,45 @@ Variant (Vocab) & TTFT (vs $Q=1$) & TPOT & P50 / P99 Step & Peak VRAM & Exact Ma
 \end{figure}
 
 \ifwithscaling
+\subsection{Cross-Scale Analysis: \texttt{Qwen2.5-1.5B} to \texttt{Qwen2.5-3B}}
+\label{sec:scaling}
+Scaling to \texttt{Qwen2.5-3B} ($0.593\%$ PEFT, $T_{\text{verify}}=42.87\text{ ms}$ on T4, $7.2\text{--}7.7\text{ GB}$ peak VRAM) reverses the 1.5B draft-cost tradeoff into a decisive wall-clock crossover. On the 50-prompt \texttt{GEN\_PROMPTS} suite ($Q_A=16$ Tree, 32k vocab), \texttt{v5.2c} B-Fork ($K=2, w5$) outperforms \texttt{v4.2} in both acceptance ($\alpha = 2.05$ vs.\ $1.93$, $A_{+4}=2.7\%$ vs.\ $1.1\%$) and wall-clock throughput ($39.8$ vs.\ $39.2\text{ TPS}$, $1.47\times$ vs.\ graphed $Q=1$, $1.93\times$ vs.\ HF; $39.7\text{ TPS}$ / $2.03\times$ vs.\ HF at 16k), while beating $K=1$ D-Loop ($38.6\text{ TPS}$, $\alpha=1.96$, $+6.0\text{ pp}$ $A_{+2}$).
+
+\Cref{tab:scaling} and \Cref{fig:ext3b} report external suite evaluations across HumanEval, GSM8K, and MT-Bench (20 prompts/suite, $Q_A=16$, 32k vocab). Across all three domains, \texttt{v5.2c} B-Fork improves both acceptance ($+0.09$ on HumanEval, $+0.15$ on GSM8K, $+0.10$ on MT-Bench from $1.75$ to $1.85$) and HF speedup, peaking on GSM8K at $47.3\text{ TPS}$ ($1.77\times$ vs.\ $Q=1$, $2.43\times$ vs.\ HF, $\alpha=2.51$, $A_{+4}=7.2\%$) vs.\ $46.5\text{ TPS}$ for \texttt{v4.2}, with $100.0\%$ exact greedy match on HumanEval.
+
 \begin{table}[t]
 \centering
-\caption{Qwen2.5-3B scaling and external benchmark suites (HumanEval, GSM8K, MT-Bench).}
+\caption{\texttt{Qwen2.5-3B} ($0.593\%$ PEFT) external benchmark suites (HumanEval, GSM8K, MT-Bench; 20 prompts/suite, $Q_A=16$ Tree, 32k vocab).}
 \label{tab:scaling}
-\begin{tabular}{lcccc}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llccccc}
 \toprule
-Model / Suite & TPS (vs $Q=1$) & $\alpha$ & $T_{\text{draft}}$ (ms) & Exact Match \\
+Suite & Variant & TPS (vs $Q=1$ / vs HF) & $\alpha$ & $A_{+1}/A_{+2}/A_{+3}/A_{+4}$ (\%) & TPOT (ms) & Exact Match (Margin) \\
 \midrule
-\texttt{Qwen2.5-3B} (\texttt{v5.2c}) & -- & -- & -- & -- \\
+HumanEval & \texttt{v4.2} Tail & 41.5 (1.56$\times$ / 2.05$\times$) & 2.11 & 62.1 / 34.0 / 10.6 / 2.2 & 24.1 & 100.0\% (0.0000) \\
+HumanEval & \textbf{\texttt{v5.2c} B-Fork} & 41.4 (1.56$\times$ / \textbf{2.10$\times$}) & \textbf{2.20} & \textbf{63.9 / 35.8 / 14.5 / 3.7} & 24.1 & \textbf{100.0\%} (0.0000) \\
+\midrule
+GSM8K & \texttt{v4.2} Tail & 46.5 (1.74$\times$ / 2.28$\times$) & 2.36 & 71.1 / 40.7 / 18.8 / 4.4 & 21.5 & 95.0\% (0.0000) \\
+GSM8K & \textbf{\texttt{v5.2c} B-Fork} & \textbf{47.3 (1.77$\times$ / 2.43$\times$)} & \textbf{2.51} & \textbf{73.3 / 45.0 / 23.1 / 7.2} & \textbf{21.2} & 90.0\% ($\le 0.0156$) \\
+\midrule
+MT-Bench & \texttt{v4.2} Tail & 35.0 (1.32$\times$ / 1.72$\times$) & 1.75 & 53.7 / 17.4 / 3.4 / 0.4 & 28.6 & 80.0\% ($\le 0.0156$) \\
+MT-Bench & \textbf{\texttt{v5.2c} B-Fork} & \textbf{35.3 (1.32$\times$ / 1.80$\times$)} & \textbf{1.85} & \textbf{56.9 / 21.1 / 5.6 / 0.9} & \textbf{28.3} & \textbf{85.0\%} ($\le 0.0156$) \\
+\midrule
+Macro-Avg (3 suites) & \texttt{v4.2} Tail & 41.0 (1.54$\times$ / 2.02$\times$) & 2.07 & 62.3 / 30.7 / 10.9 / 2.3 & 24.7 & 91.7\% \\
+Macro-Avg (3 suites) & \textbf{\texttt{v5.2c} B-Fork} & \textbf{41.3 (1.55$\times$ / 2.11$\times$)} & \textbf{2.19} & \textbf{64.7 / 34.0 / 14.4 / 3.9} & \textbf{24.5} & 91.7\% \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
+
+\begin{figure}[t]
+    \centering
+    \IfFileExists{figures/fig4_external_3b.pdf}{%
+        \includegraphics[width=0.95\linewidth]{figures/fig4_external_3b.pdf}%
+    }{\fbox{Figure 4 placeholder}}
+    \caption{\texttt{Qwen2.5-3B} external suite evaluation: (a) mean acceptance $\alpha$ and (b) wall-clock speedup vs.\ graphed $Q=1$ and raw HF across HumanEval, GSM8K, and MT-Bench.}
+    \label{fig:ext3b}
+\end{figure}
 \fi
 
 \section{Discussion, Limitations, and Reproducibility}

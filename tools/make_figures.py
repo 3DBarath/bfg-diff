@@ -162,6 +162,53 @@ def make_fig3_telemetry(out_dir: Path) -> None:
     save_fig(fig, out_dir, "fig3_provider_telemetry")
 
 
+def make_fig4_external_3b(out_dir: Path) -> None:
+    """Fig 4: Qwen2.5-3B external suites (HumanEval, GSM8K, MT-Bench, Q_A=16, 32k vocab)."""
+    suites = ["HumanEval", "GSM8K", "MT-Bench"]
+    x = np.arange(len(suites))
+    w = 0.34
+
+    # Exact verified numbers from docs/findings.md Section 10.17
+    alpha_v42 = [2.11, 2.36, 1.75]
+    alpha_v52c = [2.20, 2.51, 1.85]
+
+    spd_q1_v42 = [1.56, 1.74, 1.32]
+    spd_q1_v52c = [1.56, 1.77, 1.32]
+    spd_hf_v42 = [2.05, 2.28, 1.72]
+    spd_hf_v52c = [2.10, 2.43, 1.80]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.2, 4.0))
+
+    b1 = ax1.bar(x - w / 2, alpha_v42, width=w, color="#2980b9", label="v4.2 Tail (32k)")
+    b2 = ax1.bar(x + w / 2, alpha_v52c, width=w, color="#c0392b", label="v5.2c B-Fork K=2, w5 (32k)")
+    ax1.bar_label(b1, fmt="%.2f", padding=2, fontsize=8)
+    ax1.bar_label(b2, fmt="%.2f", padding=2, fontsize=8)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(suites)
+    ax1.set_ylabel(r"Mean Acceptance $\alpha$ (tokens/step)")
+    ax1.set_title(r"(a) Acceptance $\alpha$ on Qwen2.5-3B External Suites")
+    ax1.set_ylim(0, 2.95)
+    ax1.legend(loc="upper right", frameon=True)
+
+    w2 = 0.20
+    b3 = ax2.bar(x - 1.5 * w2, spd_q1_v42, width=w2, color="#5dade2", label="v4.2 vs Q=1")
+    b4 = ax2.bar(x - 0.5 * w2, spd_q1_v52c, width=w2, color="#e74c3c", label="v5.2c vs Q=1")
+    b5 = ax2.bar(x + 0.5 * w2, spd_hf_v42, width=w2, color="#1f618d", label="v4.2 vs HF")
+    b6 = ax2.bar(x + 1.5 * w2, spd_hf_v52c, width=w2, color="#922b21", label="v5.2c vs HF")
+    for bars in (b3, b4, b5, b6):
+        ax2.bar_label(bars, fmt="%.2fx", padding=2, fontsize=6.8, rotation=90)
+    ax2.axhline(1.0, color="#7f8c8d", linestyle="--", linewidth=1.0)
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(suites)
+    ax2.set_ylabel("Speedup Factor")
+    ax2.set_title("(b) Wall-Clock Speedup (vs Q=1 & vs HF)")
+    ax2.set_ylim(0, 2.95)
+    ax2.legend(loc="upper right", ncol=2, frameon=True, fontsize=7.8)
+
+    fig.tight_layout()
+    save_fig(fig, out_dir, "fig4_external_3b")
+
+
 def make_external_figures(ext_json: Path, out_dir: Path) -> None:
     """Optional Fig 4 & Fig 5 from external evaluation JSON."""
     with ext_json.open("r", encoding="utf-8") as f:
@@ -211,6 +258,7 @@ def main() -> None:
     make_fig1_pareto(args.out_dir)
     make_fig2_acceptance_decay(args.out_dir)
     make_fig3_telemetry(args.out_dir)
+    make_fig4_external_3b(args.out_dir)
 
     if args.ext_json is not None and args.ext_json.exists():
         make_external_figures(args.ext_json, args.out_dir)

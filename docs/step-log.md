@@ -1219,6 +1219,18 @@ Benchmarked `runs/bfg-lora-mlp/last.pt` (recon + gen, suppression on) ->
 - **Verification**:
   - `git diff --check`.
 
+## 71. Finalize arXiv & Double-Blind Paper (`v5.2c` + `Qwen2.5-3B` Scaling) (2026-12-03)
+- **`paper/main.tex` & `paper/submission_metadata.md`**:
+  - Flipped `\withscalingtrue` and populated Table 5 (`tab:scaling`) with verified `Qwen2.5-3B` external benchmark results (HumanEval, GSM8K, MT-Bench, 20 prompts/suite, `Q_A=16`, 32k vocab) plus Macro-Average row (`v4.2`: `41.0 TPS`, `alpha=2.07`; `v5.2c`: `41.3 TPS`, `alpha=2.19`).
+  - Updated Abstract (`< 1920` chars), Section 1, Section 2, and Section 4 (`\cref{sec:scaling}`) highlighting the `1.5B -> 3B` wall-clock crossover (`47.3 vs 46.5 TPS`, `1.77x` vs `Q=1`, `2.43x` vs HF, `alpha=2.51` on GSM8K; `100.0%` exact match on HumanEval) and wired `figures/fig4_external_3b.pdf`.
+- **`paper/references.bib` & `paper/CITATION_AUDIT.md`**:
+  - Locked verified BibTeX metadata for `chen2026dflash` (ICML 2026, `arXiv:2602.06036`), `sarkar2025eggroll` (`arXiv:2511.16652`), `li2025eagle3` (`arXiv:2503.01840`), and `xia2024specbench` (`arXiv:2401.07851`); updated `CITATION_AUDIT.md` leaving only `dloop2025` as unverified.
+- **`tools/make_figures.py` & `paper/check_submission.py`**:
+  - Added `make_fig4_external_3b` rendering `fig4_external_3b.pdf`/`.png` with embedded verified 3B external suite defaults.
+  - Enabled unconditional `TBD`/`TODO`/`\tbd` active-text check in `check_submission.py`.
+- **Verification**:
+  - `python3 paper/check_submission.py` passed in both `\anonymousfalse` and `\anonymoustrue` modes; `package_arxiv.sh --mode arxiv` & `--mode blind`, `py_compile`, and `git diff --check` all passed.
+
 
 ## 67. Zero-GPU Preparation Sprint: Gate A B=4 Parity, Tooling Hardening, Kaggle 3B/1.5B Runbooks & Paper Draft (2026-11-29)
 - **Workstream 1 (`tools/eval_external.py`, `tools/hf_sync.py`, `tests/test_tooling.py`)**:

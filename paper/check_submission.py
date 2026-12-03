@@ -66,13 +66,14 @@ def main() -> None:
         if abs_len >= 1920:
             errors.append(f"main.tex: abstract too long ({abs_len} >= 1920)")
 
-    # Check zero TBD/TODO in active text when \withscalingfalse
+    # Check zero TBD/TODO in active text
+    active = main_tex
     if "\\withscalingfalse" in main_tex:
-        active = re.sub(r"\\ifwithscaling.*?\\fi", "", main_tex, flags=re.S)
-        active = re.sub(r"\\newcommand\{\\tbd\}.*?\n", "", active)
-        for tok in ("TODO", "TBD", "\\tbd"):
-            if tok in active:
-                errors.append(f"main.tex: found '{tok}' in active text with \\withscalingfalse")
+        active = re.sub(r"\\ifwithscaling.*?\\fi", "", active, flags=re.S)
+    active = re.sub(r"\\newcommand\{\\tbd\}.*?\n", "", active)
+    for tok in ("TODO", "TBD", "\\tbd"):
+        if tok in active:
+            errors.append(f"main.tex: found '{tok}' in active text")
 
     # Check anonymous mode safety: no identifying strings outside \ifanonymous ... \else ... \fi
     stripped = re.sub(r"\\ifanonymous.*?\\fi", "", main_tex, flags=re.S)
