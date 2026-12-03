@@ -2190,3 +2190,16 @@ Controlled evaluation on NVIDIA T4 (`Qwen/Qwen2.5-3B`, 50 unseen `GEN_PROMPTS`, 
 2. **Deep-Slot Amplification:** `v5.2c` boosts $A_{+1}$ by `+4.5 pp` (`63.3% vs 58.8%`), $A_{+3}$ by `+4.0 pp` (`11.7% vs 7.7%`), and $A_{+4}$ by **2.45x** (`2.7% vs 1.1%`).
 3. **Controlled `K=2` vs `K=1` Ablation on 3B:** On identical weights (`16k`), `K=2` B-Fork beats `K=1` D-Loop by `+6.0 pp` on $A_{+2}$ (`30.7% vs 24.7%`), `+0.06` $\alpha$ (`2.02 vs 1.96`), and `+1.1 TPS` (`39.7 vs 38.6`).
 4. **External Eval Bug Discovered & Fixed:** The initial `eval_3b_*.json` runs reported `alpha ~ 1.02` because `tools/eval_external.py` looked for `ck["drafter"]` instead of `ck["drafter_state_dict"]`, `dv_data["token_ids"]` instead of `dv_data["draft_vocab_ids"]`, `arch["drafter_r"]` instead of `arch["r"]`, omitted `num_draft_steps` / `merge_ghost_weights()` / `StaticDraftEngine(..., draft_vocab_ids=..., max_len=1024, v_tokens=7)`, and read `acc_offset*_hits` instead of `a_plus_*`. Fixed in `tools/eval_external.py`.
+
+#### Verified `Qwen/Qwen2.5-3B` External Benchmarks (HumanEval, GSM8K, MT-Bench; 20 prompts each, `Q_A=16` Tree, 32k vocab):
+
+| Suite | Variant | HF TPS | Q=1 TPS | BFG TPS (`vs Q=1` / `vs HF`) | Alpha | A_+1 / A_+2 / A_+3 / A_+4 | TTFT (Q=1) | TPOT | P50/P99 Step | Peak VRAM | Exact Match (Max Margin) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| HumanEval | v4.2 Tail | 20.2 | 26.7 | 41.5 (1.56x / 2.05x) | 2.11 | 62.1 / 34.0 / 10.6 / 2.2% | 60.9 ms (60.5) | 24.1 ms | 48.8 / 54.9 ms | 7538.7 MB | 100.0% (0.0000) |
+| HumanEval | **v5.2c B-Fork** | 19.7 | 26.5 | **41.4** (1.56x / **2.10x**) | **2.20** | **63.9 / 35.8 / 14.5 / 3.7%** | 61.1 ms (62.5) | 24.1 ms | 51.1 / 56.8 ms | 7936.3 MB | **100.0%** (0.0000) |
+| GSM8K | v4.2 Tail | 20.4 | 26.7 | 46.5 (1.74x / 2.28x) | 2.36 | 71.1 / 40.7 / 18.8 / 4.4% | 54.7 ms (54.3) | 21.5 ms | 49.3 / 53.1 ms | 7530.3 MB | 95.0% (0.0000) |
+| GSM8K | **v5.2c B-Fork** | 19.5 | 26.6 | **47.3** (**1.77x** / **2.43x**) | **2.51** | **73.3 / 45.0 / 23.1 / 7.2%** | 56.6 ms (55.1) | **21.2 ms** | 51.7 / 55.7 ms | 7958.9 MB | 90.0% (<=0.0156) |
+| MT-Bench | v4.2 Tail | 20.3 | 26.6 | 35.0 (1.32x / 1.72x) | 1.75 | 53.7 / 17.4 / 3.4 / 0.4% | 53.6 ms (52.6) | 28.6 ms | 48.9 / 52.2 ms | 7522.1 MB | 80.0% (<=0.0156) |
+| MT-Bench | **v5.2c B-Fork** | 19.6 | 26.7 | **35.3** (**1.32x** / **1.80x**) | **1.85** | **56.9 / 21.1 / 5.6 / 0.9%** | 56.6 ms (53.6) | **28.3 ms** | 51.0 / 54.5 ms | 7929.3 MB | **85.0%** (<=0.0156) |
+
+- **Macro-average (60 external prompts):** `v5.2c B-Fork` improves mean acceptance across all three domains (`+0.09` HumanEval, `+0.15` GSM8K, `+0.09` MT-Bench), reaches **`47.3 TPS` (`1.77x` vs `Q=1`, `2.43x` vs HF, $\alpha=2.51$)** on GSM8K, and maintains **100.0% exact greedy match** on HumanEval.

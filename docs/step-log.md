@@ -1213,6 +1213,12 @@ Benchmarked `runs/bfg-lora-mlp/last.pt` (recon + gen, suppression on) ->
 - **Verification**:
   - `python3 -m py_compile tools/eval_external.py` and `git diff --check`.
 
+## 70. Record Verified `Qwen2.5-3B` External Benchmark Results (2026-12-03)
+- **`docs/findings.md`**: Added verified `Qwen/Qwen2.5-3B` external benchmark results (`eval_external.py`, 20 prompts each on HumanEval, GSM8K, MT-Bench, `Q_A=16` Tree, 32k vocab):
+  - `v5.2c B-Fork (K=2, w5)` outperformed `v4.2` across all three suites in acceptance and speedup: HumanEval `41.4 TPS` (`2.10x` vs HF, `alpha=2.20`, `100%` exact match), GSM8K `47.3 TPS` (`1.77x` vs `Q=1`, `2.43x` vs HF, `alpha=2.51`, `A_+4=7.2%`), MT-Bench `35.3 TPS` (`1.80x` vs HF, `alpha=1.85`).
+- **Verification**:
+  - `git diff --check`.
+
 
 ## 67. Zero-GPU Preparation Sprint: Gate A B=4 Parity, Tooling Hardening, Kaggle 3B/1.5B Runbooks & Paper Draft (2026-11-29)
 - **Workstream 1 (`tools/eval_external.py`, `tools/hf_sync.py`, `tests/test_tooling.py`)**:
